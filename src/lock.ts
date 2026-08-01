@@ -100,7 +100,9 @@ export class KwiksetHaloAccessory {
           .setCharacteristic(this.platform.Characteristic.SerialNumber, lock.serialnumber);
       })
       .catch((err) => {
-        this.platform.log.debug(`Failed to poll ${this.accessory.context.device.devicename}: ${err}`);
+        this.platform.log.warn(
+          `Failed to poll status for ${this.accessory.context.device.devicename}: ${err}`,
+        );
       });
   }
 
@@ -211,6 +213,10 @@ export class KwiksetHaloAccessory {
           this.lockStates.locked,
         );
       }
+    }).catch((err) => {
+      this.platform.log.warn(
+        `Failed to ${action} ${this.accessory.context.device.devicename}: ${err}`,
+      );
     });
   }
 }
