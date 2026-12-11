@@ -11,7 +11,8 @@ import {
 
 import { PLATFORM_NAME, PLUGIN_NAME } from './const';
 import { KwiksetHaloAccessory } from './lock';
-import { apiRequest, fetchDevices, kwiksetLogin } from './kwikset';
+import { apiRequest, fetchDevices, getIdToken, kwiksetLogin } from './kwikset';
+import { KwiksetSubscription } from './subscription';
 
 /**
  * HomebridgePlatform
@@ -26,6 +27,10 @@ export class KwiksetHaloPlatform implements DynamicPlatformPlugin {
   public readonly accessories: PlatformAccessory[] = [];
 
   public homeId = '';
+
+  // lock handlers by Kwikset device id, for real-time updates
+  private readonly lockHandlers = new Map<string, KwiksetHaloAccessory>();
+  private subscription?: KwiksetSubscription;
 
   constructor(
     public readonly log: Logger,
@@ -59,7 +64,13 @@ export class KwiksetHaloPlatform implements DynamicPlatformPlugin {
       }
 
       // run the method to discover / register your devices as accessories
-      this.discoverDevices();
+      this.discoverDevices().catch((err) => {
+        this.log.error(`Failed to discover devices: ${err}`);
+      });
+    });
+
+    this.api.on('shutdown', () => {
+      this.subscription?.stop();
     });
   }
 
@@ -86,7 +97,14 @@ export class KwiksetHaloPlatform implements DynamicPlatformPlugin {
     })
       .then((response) => response.json())
       .then((data: any) => data.data);
-    this.homeId = homes.find((home) => home.homename === this.config.homeName).homeid;
+    const home = homes?.find((home) => home.homename === this.config.homeName);
+    if (!home) {
+      const count = homes?.length ?? 0;
+      throw new Error(
+        `Could not find home "${this.config.homeName}" (API returned ${count} homes) — check config or login`,
+      );
+    }
+    this.homeId = home.homeid;
 
     const locks = await fetchDevices(this.log, this.homeId);
 
@@ -98,12 +116,12 @@ export class KwiksetHaloPlatform implements DynamicPlatformPlugin {
       if (existingAccessory) {
         existingAccessory.context.device = lock;
         this.api.updatePlatformAccessories([existingAccessory]);
-        new KwiksetHaloAccessory(this, existingAccessory);
+        this.lockHandlers.set(lock.deviceid, new KwiksetHaloAccessory(this, existingAccessory));
       } else {
         this.log.info(`Found new ${lock.modelnumber} device: ${lock.devicename}`);
         const accessory = new this.api.platformAccessory(lock.devicename, uuid);
         accessory.context.device = lock;
-        new KwiksetHaloAccessory(this, accessory);
+        this.lockHandlers.set(lock.deviceid, new KwiksetHaloAccessory(this, accessory));
         this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
       }
 
@@ -130,5 +148,23 @@ export class KwiksetHaloPlatform implements DynamicPlatformPlugin {
     if (staleAccessories.length > 0) {
       this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, staleAccessories);
     }
+
+    this.startRealtimeUpdates();
+  }
+
+  /**
+   * Subscribe to Kwikset's real-time device feed so manual and keypad
+   * operations show up in HomeKit immediately. Polling keeps running as a fallback.
+   */
+  private startRealtimeUpdates() {
+    if (this.config.realtimeUpdates === false) {
+      this.log.info('Real-time lock updates disabled; using polling only');
+      return;
+    }
+    this.subscription = new KwiksetSubscription(this.log, this.config.email, getIdToken);
+    this.subscription.on('update', (update) => {
+      this.lockHandlers.get(update.deviceid)?.handlePushUpdate(update);
+    });
+    this.subscription.start();
   }
 }

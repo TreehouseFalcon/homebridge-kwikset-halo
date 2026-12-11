@@ -2,6 +2,7 @@ import { Service, PlatformAccessory, CharacteristicValue } from 'homebridge';
 import { apiRequest } from './kwikset';
 import { UPDATE_ACTUAL_LOCK_STATE_INTERVAL, LOW_BATTERY_LEVEL } from './const';
 import { KwiksetHaloPlatform } from './platform';
+import { DeviceUpdate } from './subscription';
 
 /**
  * Platform Accessory
@@ -17,8 +18,14 @@ export class KwiksetHaloAccessory {
    * These are just used to create a working example
    * You should implement your own code to track the state of your accessory
    */
-  private lockStates = {
-    locked: this.platform.Characteristic.LockCurrentState.UNSECURED,
+  private lockStates: {
+    locked: CharacteristicValue | null;
+    isLocking: CharacteristicValue;
+  } = {
+    // null forces the first poll after each start to sync LockTargetState, even
+    // when the real state is UNSECURED, so a stale target from a request
+    // interrupted by a restart doesn't get stuck (e.g. "Locking..." in Home app).
+    locked: null,
     isLocking: this.platform.Characteristic.LockTargetState.UNSECURED,
   };
 
@@ -86,56 +93,76 @@ export class KwiksetHaloAccessory {
       .then((data: any) => data.data[0])
       .then((lock) => {
         this.platform.log.debug(this.accessory.context.device.devicename, lock.doorstatus);
-        let lockStatus;
-
-        switch (lock.doorstatus) {
-          case 'Locked':
-            lockStatus = this.platform.Characteristic.LockCurrentState.SECURED;
-            break;
-          case 'Unlocked':
-            lockStatus = this.platform.Characteristic.LockCurrentState.UNSECURED;
-            break;
-          case 'Jammed':
-            lockStatus = this.platform.Characteristic.LockCurrentState.JAMMED;
-            break;
-          default:
-            lockStatus = this.platform.Characteristic.LockCurrentState.UNKNOWN;
-        }
-
-        this.service.updateCharacteristic(
-          this.platform.Characteristic.LockCurrentState,
-          lockStatus,
-        );
-        if (lockStatus !== this.lockStates.locked) {
-          // the lock has been manually operated, so we sync LockTargetState too.
-          this.lockStates.isLocking = lockStatus;
-          this.service.updateCharacteristic(
-            this.platform.Characteristic.LockTargetState,
-            lockStatus,
-          );
-        }
-        this.lockStates.locked = lockStatus;
-
-        this.batterylevel = lock.batterypercentage;
-        this.batteryservice.updateCharacteristic(
-          this.platform.Characteristic.BatteryLevel,
-          this.batterylevel,
-        );
-        if (this.batterylevel <= LOW_BATTERY_LEVEL) {
-          this.batteryservice.updateCharacteristic(
-            this.platform.Characteristic.StatusLowBattery,
-            this.platform.Characteristic.StatusLowBattery.BATTERY_LEVEL_LOW,
-          );
-        } else {
-          this.batteryservice.updateCharacteristic(
-            this.platform.Characteristic.StatusLowBattery,
-            this.platform.Characteristic.StatusLowBattery.BATTERY_LEVEL_NORMAL,
-          );
-        }
+        this.updateLockStatus(lock.doorstatus);
+        this.updateBattery(lock.batterypercentage);
         this.accessory
           .getService(this.platform.Service.AccessoryInformation)!
           .setCharacteristic(this.platform.Characteristic.SerialNumber, lock.serialnumber);
+      })
+      .catch((err) => {
+        this.platform.log.warn(
+          `Failed to poll status for ${this.accessory.context.device.devicename}: ${err}`,
+        );
       });
+  }
+
+  /**
+   * Apply an update pushed by Kwikset's real-time feed.
+   */
+  handlePushUpdate(update: DeviceUpdate) {
+    if (update.devicestatus) {
+      this.platform.log.debug(
+        `${this.accessory.context.device.devicename} real-time update: ${update.devicestatus}`,
+      );
+      this.updateLockStatus(update.devicestatus);
+    }
+    if (typeof update.batterypercentage === 'number') {
+      this.updateBattery(update.batterypercentage);
+    }
+  }
+
+  private updateLockStatus(status: string | undefined) {
+    let lockStatus;
+
+    switch (status) {
+      case 'Locked':
+        lockStatus = this.platform.Characteristic.LockCurrentState.SECURED;
+        break;
+      case 'Unlocked':
+        lockStatus = this.platform.Characteristic.LockCurrentState.UNSECURED;
+        break;
+      case 'Jammed':
+        lockStatus = this.platform.Characteristic.LockCurrentState.JAMMED;
+        break;
+      default:
+        lockStatus = this.platform.Characteristic.LockCurrentState.UNKNOWN;
+    }
+
+    this.service.updateCharacteristic(this.platform.Characteristic.LockCurrentState, lockStatus);
+    if (
+      lockStatus !== this.lockStates.locked &&
+      (lockStatus === this.platform.Characteristic.LockCurrentState.SECURED ||
+        lockStatus === this.platform.Characteristic.LockCurrentState.UNSECURED)
+    ) {
+      // the lock has been manually operated, so we sync LockTargetState too.
+      this.lockStates.isLocking = lockStatus;
+      this.service.updateCharacteristic(this.platform.Characteristic.LockTargetState, lockStatus);
+    }
+    this.lockStates.locked = lockStatus;
+  }
+
+  private updateBattery(level: number | undefined) {
+    if (typeof level !== 'number') {
+      return;
+    }
+    this.batterylevel = level;
+    this.batteryservice.updateCharacteristic(this.platform.Characteristic.BatteryLevel, level);
+    this.batteryservice.updateCharacteristic(
+      this.platform.Characteristic.StatusLowBattery,
+      level <= LOW_BATTERY_LEVEL
+        ? this.platform.Characteristic.StatusLowBattery.BATTERY_LEVEL_LOW
+        : this.platform.Characteristic.StatusLowBattery.BATTERY_LEVEL_NORMAL,
+    );
   }
 
   /**
@@ -185,7 +212,32 @@ export class KwiksetHaloAccessory {
           this.platform.Characteristic.LockCurrentState,
           this.lockStates.locked,
         );
+      } else {
+        this.platform.log.warn(
+          `Failed to ${action} ${this.accessory.context.device.devicename}: HTTP ${response.status}`,
+        );
+        this.revertTargetState();
       }
+    }).catch((err) => {
+      this.platform.log.warn(
+        `Failed to ${action} ${this.accessory.context.device.devicename}: ${err}`,
+      );
+      this.revertTargetState();
     });
+  }
+
+  /**
+   * A lock/unlock request failed: put LockTargetState back to the last known real
+   * state so the Home app doesn't show "Locking..." / "Unlocking..." forever.
+   */
+  private revertTargetState() {
+    const current = this.lockStates.locked;
+    if (
+      current === this.platform.Characteristic.LockCurrentState.SECURED ||
+      current === this.platform.Characteristic.LockCurrentState.UNSECURED
+    ) {
+      this.lockStates.isLocking = current;
+      this.service.updateCharacteristic(this.platform.Characteristic.LockTargetState, current);
+    }
   }
 }

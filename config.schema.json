@@ -38,6 +38,13 @@
         "type": "number",
         "required": false,
         "default": 47279
+      },
+      "realtimeUpdates": {
+        "title": "Real-time updates",
+        "description": "Get lock and unlock events instantly (including manual and keypad use) through the same live feed the Kwikset app uses. Polling every 30 seconds continues as a fallback.",
+        "type": "boolean",
+        "required": false,
+        "default": true
       }
     }
   }

@@ -1,7 +1,7 @@
 {
   "displayName": "Homebridge Kwikset Halo",
   "name": "homebridge-kwikset-halo",
-  "version": "0.3.2",
+  "version": "0.4.1",
   "description": "A Homebridge plugin for Kwikset Halo locks",
   "license": "Apache-2.0",
   "repository": {
@@ -31,10 +31,13 @@
     "amazon-cognito-identity-js": "^6.1.2",
     "aws-amplify": "^5.0.11",
     "express": "^4.18.2",
-    "node-fetch": "^2.6.9"
+    "ip": "^2.0.1",
+    "node-fetch": "^2.6.9",
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@types/node": "^16.10.9",
+    "@types/ws": "^8.18.2",
     "@typescript-eslint/eslint-plugin": "^5.0.0",
     "@typescript-eslint/parser": "^5.0.0",
     "eslint": "^8.0.1",

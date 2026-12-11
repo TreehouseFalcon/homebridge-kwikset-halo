@@ -17,3 +17,10 @@ export const API_USER_AGENT = 'KwiksetHaloHomebridge/0.0.1';
 
 export const UPDATE_ACTUAL_LOCK_STATE_INTERVAL = 1 * 30 * 1000;
 export const LOW_BATTERY_LEVEL = 40;
+
+// Real-time updates: Kwikset's AppSync API (the feed the Kwikset app uses)
+export const APPSYNC_API_HOST = 'mnlxsdywfvhoxh627qfakupckm.appsync-api.us-east-1.amazonaws.com';
+export const APPSYNC_REALTIME_HOST = 'mnlxsdywfvhoxh627qfakupckm.appsync-realtime-api.us-east-1.amazonaws.com';
+export const REALTIME_MIN_RECONNECT_DELAY = 1000;
+export const REALTIME_MAX_RECONNECT_DELAY = 60 * 1000;
+export const REALTIME_DEFAULT_KA_TIMEOUT = 5 * 60 * 1000;
