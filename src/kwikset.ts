@@ -33,6 +33,9 @@ Amplify.configure({
 
 let idToken: string | undefined;
 
+/** The current Cognito ID token (kept fresh by kwiksetLogin's refresh loop). */
+export const getIdToken = () => idToken;
+
 const getCredentialsFromSession = async (user): Promise<Credentials | null> => {
   return new Promise<Credentials | null>((resolve) => {
     user.getSession((err, session) => {

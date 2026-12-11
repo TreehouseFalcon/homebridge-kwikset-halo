@@ -2,6 +2,7 @@ import { Service, PlatformAccessory, CharacteristicValue } from 'homebridge';
 import { apiRequest } from './kwikset';
 import { UPDATE_ACTUAL_LOCK_STATE_INTERVAL, LOW_BATTERY_LEVEL } from './const';
 import { KwiksetHaloPlatform } from './platform';
+import { DeviceUpdate } from './subscription';
 
 /**
  * Platform Accessory
@@ -86,56 +87,74 @@ export class KwiksetHaloAccessory {
       .then((data: any) => data.data[0])
       .then((lock) => {
         this.platform.log.debug(this.accessory.context.device.devicename, lock.doorstatus);
-        let lockStatus;
-
-        switch (lock.doorstatus) {
-          case 'Locked':
-            lockStatus = this.platform.Characteristic.LockCurrentState.SECURED;
-            break;
-          case 'Unlocked':
-            lockStatus = this.platform.Characteristic.LockCurrentState.UNSECURED;
-            break;
-          case 'Jammed':
-            lockStatus = this.platform.Characteristic.LockCurrentState.JAMMED;
-            break;
-          default:
-            lockStatus = this.platform.Characteristic.LockCurrentState.UNKNOWN;
-        }
-
-        this.service.updateCharacteristic(
-          this.platform.Characteristic.LockCurrentState,
-          lockStatus,
-        );
-        if (lockStatus !== this.lockStates.locked) {
-          // the lock has been manually operated, so we sync LockTargetState too.
-          this.lockStates.isLocking = lockStatus;
-          this.service.updateCharacteristic(
-            this.platform.Characteristic.LockTargetState,
-            lockStatus,
-          );
-        }
-        this.lockStates.locked = lockStatus;
-
-        this.batterylevel = lock.batterypercentage;
-        this.batteryservice.updateCharacteristic(
-          this.platform.Characteristic.BatteryLevel,
-          this.batterylevel,
-        );
-        if (this.batterylevel <= LOW_BATTERY_LEVEL) {
-          this.batteryservice.updateCharacteristic(
-            this.platform.Characteristic.StatusLowBattery,
-            this.platform.Characteristic.StatusLowBattery.BATTERY_LEVEL_LOW,
-          );
-        } else {
-          this.batteryservice.updateCharacteristic(
-            this.platform.Characteristic.StatusLowBattery,
-            this.platform.Characteristic.StatusLowBattery.BATTERY_LEVEL_NORMAL,
-          );
-        }
+        this.updateLockStatus(lock.doorstatus);
+        this.updateBattery(lock.batterypercentage);
         this.accessory
           .getService(this.platform.Service.AccessoryInformation)!
           .setCharacteristic(this.platform.Characteristic.SerialNumber, lock.serialnumber);
+      })
+      .catch((err) => {
+        this.platform.log.debug(`Failed to poll ${this.accessory.context.device.devicename}: ${err}`);
       });
+  }
+
+  /**
+   * Apply an update pushed by Kwikset's real-time feed.
+   */
+  handlePushUpdate(update: DeviceUpdate) {
+    if (update.devicestatus) {
+      this.platform.log.debug(
+        `${this.accessory.context.device.devicename} real-time update: ${update.devicestatus}`,
+      );
+      this.updateLockStatus(update.devicestatus);
+    }
+    if (typeof update.batterypercentage === 'number') {
+      this.updateBattery(update.batterypercentage);
+    }
+  }
+
+  private updateLockStatus(status: string | undefined) {
+    let lockStatus;
+
+    switch (status) {
+      case 'Locked':
+        lockStatus = this.platform.Characteristic.LockCurrentState.SECURED;
+        break;
+      case 'Unlocked':
+        lockStatus = this.platform.Characteristic.LockCurrentState.UNSECURED;
+        break;
+      case 'Jammed':
+        lockStatus = this.platform.Characteristic.LockCurrentState.JAMMED;
+        break;
+      default:
+        lockStatus = this.platform.Characteristic.LockCurrentState.UNKNOWN;
+    }
+
+    this.service.updateCharacteristic(this.platform.Characteristic.LockCurrentState, lockStatus);
+    if (
+      lockStatus !== this.lockStates.locked &&
+      (lockStatus === this.platform.Characteristic.LockCurrentState.SECURED ||
+        lockStatus === this.platform.Characteristic.LockCurrentState.UNSECURED)
+    ) {
+      // the lock has been manually operated, so we sync LockTargetState too.
+      this.lockStates.isLocking = lockStatus;
+      this.service.updateCharacteristic(this.platform.Characteristic.LockTargetState, lockStatus);
+    }
+    this.lockStates.locked = lockStatus;
+  }
+
+  private updateBattery(level: number | undefined) {
+    if (typeof level !== 'number') {
+      return;
+    }
+    this.batterylevel = level;
+    this.batteryservice.updateCharacteristic(this.platform.Characteristic.BatteryLevel, level);
+    this.batteryservice.updateCharacteristic(
+      this.platform.Characteristic.StatusLowBattery,
+      level <= LOW_BATTERY_LEVEL
+        ? this.platform.Characteristic.StatusLowBattery.BATTERY_LEVEL_LOW
+        : this.platform.Characteristic.StatusLowBattery.BATTERY_LEVEL_NORMAL,
+    );
   }
 
   /**
