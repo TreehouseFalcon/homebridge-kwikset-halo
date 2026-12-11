@@ -212,11 +212,32 @@ export class KwiksetHaloAccessory {
           this.platform.Characteristic.LockCurrentState,
           this.lockStates.locked,
         );
+      } else {
+        this.platform.log.warn(
+          `Failed to ${action} ${this.accessory.context.device.devicename}: HTTP ${response.status}`,
+        );
+        this.revertTargetState();
       }
     }).catch((err) => {
       this.platform.log.warn(
         `Failed to ${action} ${this.accessory.context.device.devicename}: ${err}`,
       );
+      this.revertTargetState();
     });
+  }
+
+  /**
+   * A lock/unlock request failed: put LockTargetState back to the last known real
+   * state so the Home app doesn't show "Locking..." / "Unlocking..." forever.
+   */
+  private revertTargetState() {
+    const current = this.lockStates.locked;
+    if (
+      current === this.platform.Characteristic.LockCurrentState.SECURED ||
+      current === this.platform.Characteristic.LockCurrentState.UNSECURED
+    ) {
+      this.lockStates.isLocking = current;
+      this.service.updateCharacteristic(this.platform.Characteristic.LockTargetState, current);
+    }
   }
 }
